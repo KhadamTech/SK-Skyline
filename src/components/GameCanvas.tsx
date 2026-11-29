@@ -192,6 +192,30 @@ const CATEGORIES: Record<Category, ModelOption[]> = {
   ]
 };
 
+
+// Selected landmark and commercial models are rendered 50% taller than their
+// current normalized height. Their occupied grid footprint remains unchanged.
+const EXTRA_TALL_MODEL_PATHS = new Set([
+  '/models/market/residential_building.glb',
+  '/models/market/apartment.glb',
+  '/models/market/apartment1.glb',
+  '/models/gov/giant_office_building.glb',
+  '/models/gov/gov_office1.glb',
+  '/models/market/factory.glb',
+  '/models/market/factory1.glb',
+  '/models/shops/shopping_center1.glb',
+  '/models/shops/shopping_center2.glb',
+  '/models/gov/gas_station1.glb',
+  '/models/gov/gas_station2.glb',
+  '/models/gov/old_office_building.glb',
+  '/models/gov/airport_buildings.glb',
+  '/models/market/park.glb',
+]);
+
+function getModelHeightMultiplier(modelPath: string): number {
+  return EXTRA_TALL_MODEL_PATHS.has(modelPath) ? 1.5 : 1;
+}
+
 const BUILDING_UPGRADE_PRICES: Record<number, number> = {
   1: 10000,
   2: 25000,
@@ -644,7 +668,8 @@ function prepareModel(
   width: number,
   depth: number,
   maxHeight = 30,
-  fillFootprint = false
+  fillFootprint = false,
+  heightMultiplier = 1
 ): THREE.Group {
   const root = new THREE.Group();
   const model = template.clone(true);
@@ -657,9 +682,15 @@ function prepareModel(
 
   const scaleX = width / Math.max(size.x, 0.01);
   const scaleZ = depth / Math.max(size.z, 0.01);
-  const scaleY = fillFootprint
-    ? Math.min(scaleX, scaleZ, maxHeight / Math.max(size.y, 0.01))
-    : Math.min(scaleX, scaleZ, maxHeight / Math.max(size.y, 0.01));
+  // Apply heightMultiplier AFTER normalizing the model. This guarantees
+  // the selected buildings become 50% taller even when width/depth would
+  // otherwise limit the original normalization scale.
+  const normalizedHeightScale = Math.min(
+    scaleX,
+    scaleZ,
+    maxHeight / Math.max(size.y, 0.01)
+  );
+  const scaleY = normalizedHeightScale * Math.max(0.01, heightMultiplier);
 
   if (fillFootprint) {
     // Building/prop meshes fill their complete rectangular grid footprint.
@@ -1768,11 +1799,12 @@ export default function GameCanvas() {
         createBuildingLotBase(width * TILE_SIZE, depth * TILE_SIZE)
       );
 
-      const maxHeight =
+      const baseMaxHeight =
         category === 'gov' ? 18 :
         category === 'shop' ? 7 :
         category === 'market' ? 18 :
         category === 'road' ? 5 : 30;
+      const maxHeight = baseMaxHeight;
 
       group.add(
         category === 'building'
@@ -1787,7 +1819,8 @@ export default function GameCanvas() {
               width * TILE_SIZE,
               depth * TILE_SIZE,
               maxHeight,
-              true
+              true,
+              getModelHeightMultiplier(model.path)
             )
       );
     }
@@ -2371,11 +2404,12 @@ export default function GameCanvas() {
                 )
               );
 
-              const maxHeight =
+              const baseMaxHeight =
                 saved.category === 'gov' ? 18 :
                 saved.category === 'shop' ? 7 :
                 saved.category === 'market' ? 18 :
                 saved.category === 'road' ? 5 : 30;
+              const maxHeight = baseMaxHeight;
 
               group.add(
                 saved.category === 'building'
@@ -2390,7 +2424,8 @@ export default function GameCanvas() {
                       saved.width * TILE_SIZE,
                       saved.depth * TILE_SIZE,
                       maxHeight,
-                      true
+                      true,
+                      getModelHeightMultiplier(saved.modelPath)
                     )
               );
             }
@@ -3022,11 +3057,13 @@ export default function GameCanvas() {
           const laneOffset = (modelIndex - 1) * 1.15;
           const start = runwayStart.clone().addScaledVector(side, laneOffset);
           plane.position.copy(start);
-          // This is only a model-axis correction for the GLB files, not a
-          // movement difference. All aircraft follow the same runway heading.
-          const orientationOffset = modelIndex < 2 ? Math.PI / 2 : 0;
-          const aircraftHeading = Math.atan2(forward.x, forward.z) + orientationOffset;
-          plane.rotation.y = aircraftHeading;
+          // Model-axis correction only: movement path and timing are shared.
+          // Airplane 1 and 2 GLBs have their nose axis rotated 90 degrees
+          // relative to airplane 3. Correct the model orientation only; all
+          // three retain identical runway coordinates, routes and timings.
+          const orientationOffset = modelIndex === 2 ? 0 : Math.PI / 2;
+          const aircraftHeading = Math.atan2(forward.x, forward.z);
+          plane.rotation.y = aircraftHeading + orientationOffset;
           scene.add(plane);
           airplanes.current.push({
             mesh: plane, modelIndex, phase: 'parked', phaseStartedAt: epoch + modelIndex * 9000,
@@ -3048,40 +3085,41 @@ export default function GameCanvas() {
           } else if (plane.phase === 'taxi') {
             const t = THREE.MathUtils.clamp(elapsed / 5000, 0, 1);
             plane.mesh.position.lerpVectors(plane.runwayStart, plane.runwayEnd, t);
-            plane.mesh.rotation.y = plane.heading;
+            plane.mesh.rotation.y = plane.heading + plane.orientationOffset;
             if (t >= 1) { plane.phase = 'takeoff'; plane.phaseStartedAt = now; }
           } else if (plane.phase === 'takeoff') {
             const t = THREE.MathUtils.clamp(elapsed / 6000, 0, 1);
             const target = plane.runwayEnd.clone().lerp(cityOrbit, t);
             target.y = 0.35 + t * 20;
             plane.mesh.position.copy(target);
-            plane.mesh.rotation.y = plane.heading;
+            plane.mesh.rotation.y = plane.heading + plane.orientationOffset;
             if (t >= 1) { plane.phase = 'outbound'; plane.phaseStartedAt = now; }
           } else if (plane.phase === 'outbound') {
             const t = THREE.MathUtils.clamp(elapsed / 5000, 0, 1);
             const target = cityOrbit.clone().lerp(new THREE.Vector3(0, 24, 0), t);
             target.y = 20 + Math.sin(t * Math.PI) * 5;
             plane.mesh.position.copy(target);
+            plane.mesh.rotation.y = plane.heading + plane.orientationOffset;
             if (t >= 1) { plane.phase = 'holding'; plane.phaseStartedAt = now; }
           } else if (plane.phase === 'holding') {
             // Identical holding orbit for airplane1, airplane2 and airplane3.
             const angle = elapsed / 4500;
             plane.mesh.position.set(Math.cos(angle) * 7, 24 + Math.sin(angle * 2) * 1.2, Math.sin(angle) * 7);
-            plane.mesh.rotation.y = angle + Math.PI / 2;
+            plane.mesh.rotation.y = angle + Math.PI / 2 + plane.orientationOffset;
             if (elapsed >= AIRPLANE_HOLD_MS) { plane.phase = 'returning'; plane.phaseStartedAt = now; }
           } else if (plane.phase === 'returning') {
             const t = THREE.MathUtils.clamp(elapsed / 9000, 0, 1);
             const target = new THREE.Vector3(0, 24, 0).lerp(plane.runwayEnd, t);
             target.y = 24 - t * 21;
             plane.mesh.position.copy(target);
-            plane.mesh.rotation.y = Math.atan2(plane.runwayEnd.x - plane.mesh.position.x, plane.runwayEnd.z - plane.mesh.position.z);
+            plane.mesh.rotation.y = Math.atan2(plane.runwayEnd.x - plane.mesh.position.x, plane.runwayEnd.z - plane.mesh.position.z) + plane.orientationOffset;
             if (t >= 1) { plane.phase = 'landing'; plane.phaseStartedAt = now; }
           } else if (plane.phase === 'landing') {
             const t = THREE.MathUtils.clamp(elapsed / 4500, 0, 1);
             plane.mesh.position.lerpVectors(plane.runwayEnd, plane.runwayStart, t);
             plane.mesh.position.y = 0.35;
-            plane.mesh.rotation.y = plane.heading + Math.PI;
-            if (t >= 1) { plane.phase = 'parked'; plane.phaseStartedAt = now + 12000; plane.mesh.rotation.y = plane.heading; }
+            plane.mesh.rotation.y = plane.heading + Math.PI + plane.orientationOffset;
+            if (t >= 1) { plane.phase = 'parked'; plane.phaseStartedAt = now + 12000; plane.mesh.rotation.y = plane.heading + plane.orientationOffset; }
           }
         });
       }
