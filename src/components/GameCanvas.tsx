@@ -193,16 +193,15 @@ const CATEGORIES: Record<Category, ModelOption[]> = {
 };
 
 
-// Selected landmark and commercial models are rendered 50% taller than their
-// current normalized height. Their occupied grid footprint remains unchanged.
-const EXTRA_TALL_MODEL_PATHS = new Set([
+// These selected models are rendered at 50% of their normalized overall size.
+// Their reserved grid footprint and concrete lot foundation remain unchanged.
+const SHRUNK_MODEL_PATHS = new Set([
   '/models/market/residential_building.glb',
   '/models/market/apartment.glb',
   '/models/market/apartment1.glb',
   '/models/gov/giant_office_building.glb',
   '/models/gov/gov_office1.glb',
   '/models/market/factory.glb',
-  '/models/market/factory1.glb',
   '/models/shops/shopping_center1.glb',
   '/models/shops/shopping_center2.glb',
   '/models/gov/gas_station1.glb',
@@ -212,8 +211,8 @@ const EXTRA_TALL_MODEL_PATHS = new Set([
   '/models/market/park.glb',
 ]);
 
-function getModelHeightMultiplier(modelPath: string): number {
-  return EXTRA_TALL_MODEL_PATHS.has(modelPath) ? 1.5 : 1;
+function getModelSizeMultiplier(modelPath: string): number {
+  return SHRUNK_MODEL_PATHS.has(modelPath) ? 0.5 : 1;
 }
 
 const BUILDING_UPGRADE_PRICES: Record<number, number> = {
@@ -682,28 +681,30 @@ function prepareModel(
 
   const scaleX = width / Math.max(size.x, 0.01);
   const scaleZ = depth / Math.max(size.z, 0.01);
-  // Apply heightMultiplier AFTER normalizing the model. This guarantees
-  // the selected buildings become 50% taller even when width/depth would
-  // otherwise limit the original normalization scale.
   const normalizedHeightScale = Math.min(
     scaleX,
     scaleZ,
     maxHeight / Math.max(size.y, 0.01)
   );
-  const scaleY = normalizedHeightScale * Math.max(0.01, heightMultiplier);
+  const safeSizeMultiplier = Math.max(0.01, sizeMultiplier);
+  const scaleY = normalizedHeightScale;
 
   if (fillFootprint) {
-    // Building/prop meshes fill their complete rectangular grid footprint.
-    // The occupancy map and rendered footprint therefore have matching edges.
-    model.scale.set(scaleX, scaleY, scaleZ);
-    model.position.x -= center.x * scaleX;
-    model.position.z -= center.z * scaleZ;
-    model.position.y -= bounds.min.y * scaleY;
+    // Scale all three dimensions after normalization. The lot/base and grid
+    // reservation stay full-size, while the selected model is centered inside.
+    const finalScaleX = scaleX * safeSizeMultiplier;
+    const finalScaleY = scaleY * safeSizeMultiplier;
+    const finalScaleZ = scaleZ * safeSizeMultiplier;
+    model.scale.set(finalScaleX, finalScaleY, finalScaleZ);
+    model.position.x -= center.x * finalScaleX;
+    model.position.z -= center.z * finalScaleZ;
+    model.position.y -= bounds.min.y * finalScaleY;
   } else {
-    model.scale.multiplyScalar(scaleY);
-    model.position.x -= center.x * scaleY;
-    model.position.z -= center.z * scaleY;
-    model.position.y -= bounds.min.y * scaleY;
+    const finalScale = scaleY * safeSizeMultiplier;
+    model.scale.multiplyScalar(finalScale);
+    model.position.x -= center.x * finalScale;
+    model.position.z -= center.z * finalScale;
+    model.position.y -= bounds.min.y * finalScale;
   }
 
   model.traverse((object) => {
@@ -1820,7 +1821,7 @@ export default function GameCanvas() {
               depth * TILE_SIZE,
               maxHeight,
               true,
-              getModelHeightMultiplier(model.path)
+              getModelSizeMultiplier(model.path)
             )
       );
     }
@@ -2425,7 +2426,7 @@ export default function GameCanvas() {
                       saved.depth * TILE_SIZE,
                       maxHeight,
                       true,
-                      getModelHeightMultiplier(saved.modelPath)
+                      getModelSizeMultiplier(saved.modelPath)
                     )
               );
             }
@@ -3061,7 +3062,7 @@ export default function GameCanvas() {
           // Airplane 1 and 2 GLBs have their nose axis rotated 90 degrees
           // relative to airplane 3. Correct the model orientation only; all
           // three retain identical runway coordinates, routes and timings.
-          const orientationOffset = modelIndex === 2 ? 0 : Math.PI / 2;
+          const orientationOffset = modelIndex === 2 ? 0 : -Math.PI / 2;
           const aircraftHeading = Math.atan2(forward.x, forward.z);
           plane.rotation.y = aircraftHeading + orientationOffset;
           scene.add(plane);
