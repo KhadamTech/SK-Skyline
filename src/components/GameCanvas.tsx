@@ -668,7 +668,7 @@ function prepareModel(
   depth: number,
   maxHeight = 30,
   fillFootprint = false,
-  heightMultiplier = 1
+  sizeMultiplier = 1
 ): THREE.Group {
   const root = new THREE.Group();
   const model = template.clone(true);
