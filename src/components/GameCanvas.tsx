@@ -3062,7 +3062,7 @@ export default function GameCanvas() {
           // Airplane 1 and 2 GLBs have their nose axis rotated 90 degrees
           // relative to airplane 3. Correct the model orientation only; all
           // three retain identical runway coordinates, routes and timings.
-          const orientationOffset = modelIndex === 2 ? 0 : -Math.PI / 2;
+          const orientationOffset = 0;
           const aircraftHeading = Math.atan2(forward.x, forward.z);
           plane.rotation.y = aircraftHeading + orientationOffset;
           scene.add(plane);
