@@ -88,6 +88,7 @@ type CarAgent = {
 
 type AirplaneAgent = {
   mesh: THREE.Group;
+  runway: THREE.Group;
   modelIndex: number;
   phase: 'parked' | 'taxi' | 'takeoff' | 'outbound' | 'holding' | 'returning' | 'landing';
   phaseStartedAt: number;
@@ -1268,71 +1269,9 @@ export default function GameCanvas() {
     car.reservedIntersection = null;
   }, []);
 
-  const chooseCarNextTile = useCallback((car: CarAgent) => {
-    // A queued vehicle keeps its original route and its place in the FIFO.
-    if (car.queuedIntersection) {
-      if (intersectionOwner.current && intersectionOwner.current !== car) {
-        car.waiting = true;
-        car.currentSpeed = 0;
-        car.tx = car.x;
-        car.tz = car.z;
-        return;
-      }
-
-      if (intersectionQueue.current[0] !== car) {
-        car.waiting = true;
-        car.currentSpeed = 0;
-        car.tx = car.x;
-        car.tz = car.z;
-        return;
-      }
-
-      intersectionQueue.current.shift();
-      intersectionOwner.current = car;
-      car.reservedIntersection = car.queuedIntersection;
-      const targetX = car.queuedTargetX;
-      const targetZ = car.queuedTargetZ;
-      car.queuedIntersection = null;
-      car.queuedTargetX = null;
-      car.queuedTargetZ = null;
-
-      if (targetX === null || targetZ === null || !isRoad(targetX, targetZ)) {
-        releaseIntersection(car);
-        car.waiting = true;
-        car.tx = car.x;
-        car.tz = car.z;
-        return;
-      }
-
-      const dx = targetX - car.x;
-      const dz = targetZ - car.z;
-      const lane = getLaneOffset(dx, dz);
-
-      car.tx = targetX;
-      car.tz = targetZ;
-      car.progress = 0;
-      car.waiting = false;
-      car.laneStartX = car.laneEndX;
-      car.laneStartZ = car.laneEndZ;
-      car.laneEndX = lane.x;
-      car.laneEndZ = lane.z;
-      car.targetHeading = Math.atan2(dx, dz);
-      return;
-    }
-
-    // If the car is standing on the junction tile, keep its lock while it
-    // drives out. The animation releases it after the car has cleared the
-    // conflict area, not while it is still in the middle of the junction.
-    if (car.reservedIntersection) {
-      const currentKey = gridKey(car.x, car.z);
-      if (car.reservedIntersection === currentKey) {
-        car.clearingIntersection = true;
-      } else {
-        releaseIntersection(car);
-      }
-    }
-
+  const chooseCarNextTile = useCallback((car: CarAgent, forceTurnBack = false) => {
     const neighbors = getRoadNeighbors(car.x, car.z);
+
     if (neighbors.length === 0) {
       car.tx = car.x;
       car.tz = car.z;
@@ -1343,45 +1282,74 @@ export default function GameCanvas() {
     const directionX = car.x - car.previousX;
     const directionZ = car.z - car.previousZ;
 
-    // Never reverse directly into the road the vehicle just came from,
-    // unless it is the only connected road tile.
-    let choices = neighbors.filter((next) =>
+    const reverse = neighbors.filter((next) => {
+      const nx = car.x + next.x;
+      const nz = car.z + next.z;
+
+      if (car.previousX >= 0 && car.previousZ >= 0) {
+        return nx === car.previousX && nz === car.previousZ;
+      }
+
+      // On the first road tile, infer the reverse direction from the
+      // currently selected target so a blocked new car can still turn back.
+      return (
+        next.x === car.x - car.tx &&
+        next.z === car.z - car.tz
+      );
+    });
+
+    const forwardChoices = neighbors.filter((next) =>
       !(car.x + next.x === car.previousX && car.z + next.z === car.previousZ)
     );
-    if (choices.length === 0) choices = neighbors;
 
-    const straight = choices.filter(
+    const straight = forwardChoices.filter(
       (next) => next.x === directionX && next.z === directionZ
     );
-    const right = choices.filter(
+    const right = forwardChoices.filter(
       (next) => next.x === directionZ && next.z === -directionX
     );
-    const left = choices.filter(
+    const left = forwardChoices.filter(
       (next) => next.x === -directionZ && next.z === directionX
     );
 
-    // Prefer continuing straight. If unavailable, prefer a right turn,
-    // then a left turn. This removes random lane-crossing U-turn decisions.
-    let preferred = straight.length ? straight : right.length ? right : left.length ? left : choices;
+    // Try every connected direction, not just the preferred turn. When a
+    // vehicle ahead blocks the lane, try the reverse road first.
+    const ordered = forceTurnBack
+      ? [...reverse, ...right, ...left, ...straight, ...forwardChoices]
+      : [...straight, ...right, ...left, ...reverse, ...forwardChoices];
 
-    // A target tile must not already be occupied or claimed by another car.
-    const available = preferred.filter((next) => {
+    const seen = new Set<string>();
+    const candidates = ordered.filter((next) => {
+      const key = `${next.x},${next.z}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+
+    const available = candidates.filter((next) => {
       const nx = car.x + next.x;
       const nz = car.z + next.z;
       const target = worldPosition(nx, nz);
 
       return !cars.current.some((other) => {
         if (other === car) return false;
+
         const otherPosition = getCarWorldPosition(other);
         const distance = Math.hypot(
           otherPosition.x - target.x,
           otherPosition.z - target.z
         );
-        return (other.tx === nx && other.tz === nz && !other.waiting) || distance < 2.25;
+
+        const anotherCarClaimsTile =
+          other.tx === nx && other.tz === nz && !other.waiting;
+
+        return anotherCarClaimsTile || distance < 1.9;
       });
     });
 
     if (available.length === 0) {
+      // There is genuinely no clear connected road at this moment. Keep the
+      // agent eligible for another route check on the next animation frame.
       car.waiting = true;
       car.currentSpeed = 0;
       car.tx = car.x;
@@ -1389,66 +1357,29 @@ export default function GameCanvas() {
       return;
     }
 
-    // Keep deterministic priority when multiple legal options exist.
     const next = available[0];
     const targetX = car.x + next.x;
     const targetZ = car.z + next.z;
-
-    if (isIntersection(targetX, targetZ)) {
-      const key = gridKey(targetX, targetZ);
-
-      // If another vehicle owns the intersection, join the FIFO once and
-      // wait at the stop line. Do not reserve another junction while queued.
-      if (intersectionOwner.current && intersectionOwner.current !== car) {
-        if (!intersectionQueue.current.includes(car)) {
-          car.queuedIntersection = key;
-          car.queuedTargetX = targetX;
-          car.queuedTargetZ = targetZ;
-          intersectionQueue.current.push(car);
-        }
-        car.waiting = true;
-        car.currentSpeed = 0;
-        car.tx = car.x;
-        car.tz = car.z;
-        return;
-      }
-
-      // Respect vehicles already waiting: a late arrival cannot jump ahead.
-      if (intersectionQueue.current.length > 0 && intersectionQueue.current[0] !== car) {
-        // A waiting car must appear in the FIFO only once. Re-enqueuing it
-        // every animation frame creates duplicate queue entries and can
-        // permanently starve the vehicles behind it.
-        if (!intersectionQueue.current.includes(car)) {
-          car.queuedIntersection = key;
-          car.queuedTargetX = targetX;
-          car.queuedTargetZ = targetZ;
-          intersectionQueue.current.push(car);
-        }
-        car.waiting = true;
-        car.currentSpeed = 0;
-        car.tx = car.x;
-        car.tz = car.z;
-        return;
-      }
-
-      intersectionOwner.current = car;
-      car.reservedIntersection = key;
-    }
 
     car.tx = targetX;
     car.tz = targetZ;
     car.progress = 0;
     car.waiting = false;
+    car.reservedIntersection = null;
+    car.queuedIntersection = null;
+    car.queuedTargetX = null;
+    car.queuedTargetZ = null;
+    car.clearingIntersection = false;
 
-    // Both ends of a movement use the correct right-hand lane for their
-    // direction. The lane transition is confined to the junction crossing.
+    // Preserve the current lane as the turn begins, then blend into the
+    // correct lane for the newly selected direction.
     car.laneStartX = car.laneEndX;
     car.laneStartZ = car.laneEndZ;
     const lane = getLaneOffset(next.x, next.z);
     car.laneEndX = lane.x;
     car.laneEndZ = lane.z;
     car.targetHeading = Math.atan2(next.x, next.z);
-  }, [getRoadNeighbors, isIntersection, isRoad, releaseIntersection]);
+  }, [getRoadNeighbors, isRoad]);
 
   const spawnCar = useCallback((x: number, z: number, modelIndex?: number) => {
     const scene = sceneRef.current;
@@ -1503,14 +1434,6 @@ export default function GameCanvas() {
       clearingIntersection: false,
       stuckSeconds: 0
     };
-
-    // Cars spawned directly on a junction must own that junction while
-    // exiting, otherwise a newly spawned car could overlap an approaching car.
-    if (isIntersection(x, z)) {
-      if (intersectionOwner.current) return;
-      agent.reservedIntersection = gridKey(x, z);
-      intersectionOwner.current = agent;
-    }
 
     cars.current.push(agent);
     chooseCarNextTile(agent);
@@ -1891,7 +1814,7 @@ export default function GameCanvas() {
 
     if (model.path === '/models/market/runway.glb') {
       const runwayCount = getRunwayGroups(gridData.current).length;
-      setMessage(runwayCount >= 2 ? 'Second runway completed. Three aircraft will begin scheduled flights.' : 'Runway built. Build one more runway block to unlock aircraft.');
+      setMessage(runwayCount >= 2 ? 'Runway network active. Aircraft will operate from every runway.' : 'Runway built. Build one more runway block to unlock aircraft.');
     }
 
     if (isMainRoad) {
@@ -2838,7 +2761,7 @@ export default function GameCanvas() {
 
           // Recover from a blocked/deadlocked route: release stale junction
           // claims and make a safe U-turn onto the previous or clearest road.
-          if (car.stuckSeconds >= 7) {
+          if (car.stuckSeconds >= 1.5) {
             releaseIntersection(car);
             const neighbors = getRoadNeighbors(car.x, car.z);
             const candidates = neighbors
@@ -2849,7 +2772,6 @@ export default function GameCanvas() {
                 return aBack - bBack;
               });
             const safeTarget = candidates.find((next) => {
-              if (isIntersection(next.x, next.z) && intersectionOwner.current && intersectionOwner.current !== car) return false;
               return !cars.current.some((other) => {
                 if (other === car) return false;
                 const pos = getCarWorldPosition(other);
@@ -2874,10 +2796,7 @@ export default function GameCanvas() {
               car.laneEndX = lane.x;
               car.laneEndZ = lane.z;
               car.targetHeading = Math.atan2(safeTarget.dx, safeTarget.dz);
-              if (isIntersection(safeTarget.x, safeTarget.z)) {
-                intersectionOwner.current = car;
-                car.reservedIntersection = gridKey(safeTarget.x, safeTarget.z);
-              }
+              car.reservedIntersection = null;
             }
           }
           return;
@@ -2894,6 +2813,7 @@ export default function GameCanvas() {
 
         const currentPosition = carPositions[index];
         let trafficFactor = 1;
+        let carAheadIsBlocking = false;
 
         const forwardX = Math.sin(car.heading);
         const forwardZ = Math.cos(car.heading);
@@ -2915,27 +2835,53 @@ export default function GameCanvas() {
           const sameDirection =
             Math.cos(car.heading - other.heading) > 0.65;
 
-          // Following vehicles brake only for a car in front in their lane.
           if (
             sameDirection &&
             directionDot > 0 &&
             lateralDistance < 1.8 &&
             distance < CAR_MIN_GAP
           ) {
+            carAheadIsBlocking = true;
+
             const followingFactor = THREE.MathUtils.clamp(
               (distance - CAR_SAFE_DISTANCE) /
                 (CAR_MIN_GAP - CAR_SAFE_DISTANCE),
-              0,
+              0.62,
               1
             );
-
             trafficFactor = Math.min(trafficFactor, followingFactor);
           }
         }
 
-        // Junction access is controlled by reservations, not by
-        // stopping every car for perpendicular traffic.
-        const desiredSpeed = car.speed * trafficFactor;
+        // If the car is still near the start of its tile, cancel the blocked
+        // forward move and choose the previous road or another clear branch.
+        // Preserve the current lane position so the turn does not snap sideways.
+        if (carAheadIsBlocking && car.progress < 0.12) {
+          const currentLaneX = THREE.MathUtils.lerp(
+            car.laneStartX,
+            car.laneEndX,
+            car.progress
+          );
+          const currentLaneZ = THREE.MathUtils.lerp(
+            car.laneStartZ,
+            car.laneEndZ,
+            car.progress
+          );
+
+          car.progress = 0;
+          // Keep the blocked target temporarily: the route selector uses it
+          // to infer the reverse direction for a newly spawned vehicle.
+          car.laneStartX = currentLaneX;
+          car.laneStartZ = currentLaneZ;
+          car.laneEndX = currentLaneX;
+          car.laneEndZ = currentLaneZ;
+          car.waiting = false;
+          chooseCarNextTile(car, true);
+        }
+
+        // Keep a moving vehicle rolling instead of allowing following
+        // distance calculations to reduce it to a complete stop.
+        const desiredSpeed = car.speed * Math.max(0.62, trafficFactor);
 
         car.currentSpeed = THREE.MathUtils.damp(
           car.currentSpeed,
@@ -2944,7 +2890,9 @@ export default function GameCanvas() {
           deltaSeconds
         );
 
-        if (car.currentSpeed < 0.035) car.currentSpeed = 0;
+        if (car.currentSpeed < 0.035) {
+          car.currentSpeed = CAR_MIN_SPEED * 0.55;
+        }
 
         car.progress += (car.currentSpeed * deltaSeconds) / TILE_SIZE;
         car.progress = Math.min(car.progress, 1);
@@ -2978,11 +2926,11 @@ export default function GameCanvas() {
         car.heading += difference * Math.min(CAR_STEERING_SPEED * deltaSeconds, 1);
         car.mesh.rotation.y = car.heading;
 
-        // Release the intersection only after the vehicle has physically
-        // cleared its center. This prevents another car entering too early.
+        // Junctions use local vehicle-spacing checks. There is no global
+        // intersection lock, so a car at one junction cannot block another.
         if (car.clearingIntersection && car.progress >= 0.82) {
           car.clearingIntersection = false;
-          releaseIntersection(car);
+          car.reservedIntersection = null;
         }
 
         if (car.progress >= 1) {
@@ -3028,48 +2976,78 @@ export default function GameCanvas() {
       });
 
       // --------------------------------------------------
-      // AIRCRAFT: unlock after two one-tile runway models. Aircraft launch one by one.
+      // AIRCRAFT: unlock after two runway tiles. Every placed runway
+      // receives its own three-aircraft group and independent flight cycle.
       // --------------------------------------------------
       const runwayGroups = getRunwayGroups(gridData.current);
-      if (runwayGroups.length < 2 && airplanes.current.length > 0) {
+
+      if (runwayGroups.length < 2) {
         airplanes.current.forEach((plane) => scene.remove(plane.mesh));
         airplanes.current = [];
         airplaneEpoch.current = null;
-      }
-      if (runwayGroups.length >= 2 && airplanes.current.length === 0) {
-        const runway = runwayGroups[0];
-        const runwayWidth = Number(runway.userData.width || 3);
-        const runwayDepth = Number(runway.userData.depth || 1);
-        const runwayRotation = Number(runway.userData.rotation || 0);
-        const center = runway.position.clone();
-        const forward = new THREE.Vector3(Math.cos(runwayRotation), 0, -Math.sin(runwayRotation)).normalize();
-        const side = new THREE.Vector3(-forward.z, 0, forward.x).normalize();
-        const runwayLength = Math.max(runwayWidth, runwayDepth) * TILE_SIZE;
-        const runwayStart = center.clone().addScaledVector(forward, -runwayLength * 0.42);
-        const runwayEnd = center.clone().addScaledVector(forward, runwayLength * 0.42);
-        runwayStart.y = 0.35;
-        runwayEnd.y = 0.35;
-        const epoch = performance.now();
-        airplaneEpoch.current = epoch;
-        AIRPLANE_PATHS.forEach((path, modelIndex) => {
-          const template = modelCache.current.get(path);
-          if (!template) return;
-          const plane = prepareModel(template, 2.2, 4.6, 2.8);
-          const laneOffset = (modelIndex - 1) * 1.15;
-          const start = runwayStart.clone().addScaledVector(side, laneOffset);
-          plane.position.copy(start);
-          // Model-axis correction only: movement path and timing are shared.
-          // Airplane 1 and 2 GLBs have their nose axis rotated 90 degrees
-          // relative to airplane 3. Correct the model orientation only; all
-          // three retain identical runway coordinates, routes and timings.
-          const orientationOffset = 0;
-          const aircraftHeading = Math.atan2(forward.x, forward.z);
-          plane.rotation.y = aircraftHeading + orientationOffset;
-          scene.add(plane);
-          airplanes.current.push({
-            mesh: plane, modelIndex, phase: 'parked', phaseStartedAt: epoch + modelIndex * 9000,
-            runwayStart: start, runwayEnd: runwayEnd.clone().addScaledVector(side, laneOffset),
-            laneOffset, heading: aircraftHeading, orientationOffset
+      } else {
+        const activeRunways = new Set(runwayGroups);
+
+        // If a runway is removed, remove only the aircraft assigned to it.
+        airplanes.current = airplanes.current.filter((plane) => {
+          if (activeRunways.has(plane.runway)) return true;
+          scene.remove(plane.mesh);
+          return false;
+        });
+
+        const now = performance.now();
+        if (airplaneEpoch.current === null) airplaneEpoch.current = now;
+
+        runwayGroups.forEach((runway, runwayIndex) => {
+          const runwayRotation = Number(runway.userData.rotation || 0);
+          const center = runway.position.clone();
+          const forward = new THREE.Vector3(
+            Math.cos(runwayRotation),
+            0,
+            -Math.sin(runwayRotation)
+          ).normalize();
+          const side = new THREE.Vector3(-forward.z, 0, forward.x).normalize();
+          const runwayWidth = Number(runway.userData.width || 1);
+          const runwayDepth = Number(runway.userData.depth || 1);
+          const runwayLength = Math.max(runwayWidth, runwayDepth) * TILE_SIZE;
+          const runwayStart = center.clone().addScaledVector(forward, -runwayLength * 0.42);
+          const runwayEnd = center.clone().addScaledVector(forward, runwayLength * 0.42);
+          runwayStart.y = 0.35;
+          runwayEnd.y = 0.35;
+
+          AIRPLANE_PATHS.forEach((path, modelIndex) => {
+            const alreadyCreated = airplanes.current.some(
+              (plane) => plane.runway === runway && plane.modelIndex === modelIndex
+            );
+            if (alreadyCreated) return;
+
+            const template = modelCache.current.get(path);
+            if (!template) return;
+
+            const planeMesh = prepareModel(template, 2.2, 4.6, 2.8);
+            const laneOffset = (modelIndex - 1) * 1.15;
+            const start = runwayStart.clone().addScaledVector(side, laneOffset);
+            const end = runwayEnd.clone().addScaledVector(side, laneOffset);
+            planeMesh.position.copy(start);
+
+            // Airplane 1, 2 and 3 all use the same model-axis correction.
+            const orientationOffset = 0;
+            const aircraftHeading = Math.atan2(forward.x, forward.z);
+            planeMesh.rotation.y = aircraftHeading + orientationOffset;
+            scene.add(planeMesh);
+
+            airplanes.current.push({
+              mesh: planeMesh,
+              runway,
+              modelIndex,
+              phase: 'parked',
+              phaseStartedAt: now + runwayIndex * 4500 + modelIndex * 9000,
+              runwayStart: start,
+              runwayEnd: end,
+              laneOffset,
+              heading: aircraftHeading,
+              orientationOffset
+            });
           });
         });
       }
