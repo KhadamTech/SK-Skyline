@@ -32,7 +32,7 @@ const CAR_MIN_SPEED = 1.1;
 const CAR_ACCELERATION = 2.8;
 const CAR_STEERING_SPEED = 5;
 
-const STARTING_MONEY = 900000000000;
+const STARTING_MONEY = 5000000000;
 const HOUR_MS = 60 * 60 * 1000;
 
 const SAVE_KEY = 'sk-skyline-city-v1';
@@ -176,7 +176,7 @@ const CATEGORIES: Record<Category, ModelOption[]> = {
     { name: 'Residential Building', path: '/models/market/residential_building.glb', price: 8500000 },
     { name: 'Factory 1', path: '/models/market/factory1.glb', price: 750000 },
     { name: 'Power Plant', path: '/models/market/power_plant.glb', price: 1500000 },
-    { name: 'Runway', path: '/models/market/runway.glb', price: 1000000 }
+    { name: 'Runway', path: '/models/market/runway.glb', price: 10000000 }
   ],
   gov: [
     { name: 'Gas Station 1', path: '/models/gov/gas_station1.glb', price: 100000 },
