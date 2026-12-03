@@ -94,6 +94,8 @@ type AirplaneAgent = {
   phaseStartedAt: number;
   runwayStart: THREE.Vector3;
   runwayEnd: THREE.Vector3;
+  takeoffEnd: THREE.Vector3;
+  takeoffDirection: THREE.Vector3;
   laneOffset: number;
   heading: number;
   orientationOffset: number;
@@ -1687,7 +1689,12 @@ export default function GameCanvas() {
     if (!model || !scene) return;
 
     const footprint = getFootprint(category, model.path);
-    const rotated = Math.round(rotationRef.current / (Math.PI / 2)) % 2 !== 0;
+    // New runways always receive an automatic 90-degree right rotation.
+    // Any additional rotation selected by the player is preserved on top.
+    const placementRotation = (rotationRef.current + (
+      model.path === '/models/market/runway.glb' ? Math.PI / 2 : 0
+    )) % (Math.PI * 2);
+    const rotated = Math.round(placementRotation / (Math.PI / 2)) % 2 !== 0;
     const width = rotated ? footprint.depth : footprint.width;
     const depth = rotated ? footprint.width : footprint.depth;
 
@@ -1720,7 +1727,7 @@ export default function GameCanvas() {
       // Use the same #95a5a6 foundation for every non-road category.
       // Its dimensions exactly match the occupied grid footprint.
       group.add(
-        createBuildingLotBase(width * TILE_SIZE, depth * TILE_SIZE)
+        createBuildingLotBase(width * TILE_SIZE * 0.60, depth * TILE_SIZE * 0.60)
       );
 
       const baseMaxHeight =
@@ -1755,12 +1762,12 @@ export default function GameCanvas() {
     );
 
     group.position.set(position.x, 0.02, position.z);
-    group.rotation.y = rotationRef.current;
+    group.rotation.y = placementRotation;
 
     group.userData.modelPath = model.path;
     group.userData.isRunway = model.path === '/models/market/runway.glb';
     group.userData.constructionCost = model.price;
-    group.userData.rotation = rotationRef.current;
+    group.userData.rotation = placementRotation;
     group.userData.lastRentPaidAt = Date.now();
     group.userData.populationContribution = POPULATION_VALUES[category];
     group.userData.populationActive = true;
@@ -2323,8 +2330,8 @@ export default function GameCanvas() {
               // Recreate the same gray lot base for previously saved items.
               group.add(
                 createBuildingLotBase(
-                  saved.width * TILE_SIZE,
-                  saved.depth * TILE_SIZE
+                  saved.width * TILE_SIZE * 0.60,
+                  saved.depth * TILE_SIZE * 0.60
                 )
               );
 
@@ -3007,6 +3014,8 @@ export default function GameCanvas() {
             -Math.sin(runwayRotation)
           ).normalize();
           const side = new THREE.Vector3(-forward.z, 0, forward.x).normalize();
+          // After the runway roll, every aircraft turns 90 degrees left.
+          const takeoffDirection = side.clone();
           const runwayWidth = Number(runway.userData.width || 1);
           const runwayDepth = Number(runway.userData.depth || 1);
           const runwayLength = Math.max(runwayWidth, runwayDepth) * TILE_SIZE;
@@ -3044,6 +3053,8 @@ export default function GameCanvas() {
               phaseStartedAt: now + runwayIndex * 4500 + modelIndex * 9000,
               runwayStart: start,
               runwayEnd: end,
+              takeoffEnd: end.clone().addScaledVector(takeoffDirection, 34),
+              takeoffDirection: takeoffDirection.clone(),
               laneOffset,
               heading: aircraftHeading,
               orientationOffset
@@ -3068,17 +3079,28 @@ export default function GameCanvas() {
             if (t >= 1) { plane.phase = 'takeoff'; plane.phaseStartedAt = now; }
           } else if (plane.phase === 'takeoff') {
             const t = THREE.MathUtils.clamp(elapsed / 6000, 0, 1);
-            const target = plane.runwayEnd.clone().lerp(cityOrbit, t);
+            const takeoffDistance = 34;
+            const target = plane.runwayEnd.clone().addScaledVector(
+              plane.takeoffDirection,
+              takeoffDistance * t
+            );
             target.y = 0.35 + t * 20;
             plane.mesh.position.copy(target);
-            plane.mesh.rotation.y = plane.heading + plane.orientationOffset;
+            // Yaw 90 degrees left before climbing away from the runway.
+            plane.mesh.rotation.y = Math.atan2(
+              plane.takeoffDirection.x,
+              plane.takeoffDirection.z
+            ) + plane.orientationOffset;
             if (t >= 1) { plane.phase = 'outbound'; plane.phaseStartedAt = now; }
           } else if (plane.phase === 'outbound') {
             const t = THREE.MathUtils.clamp(elapsed / 5000, 0, 1);
-            const target = cityOrbit.clone().lerp(new THREE.Vector3(0, 24, 0), t);
+            const target = plane.takeoffEnd.clone().lerp(cityOrbit, t);
             target.y = 20 + Math.sin(t * Math.PI) * 5;
             plane.mesh.position.copy(target);
-            plane.mesh.rotation.y = plane.heading + plane.orientationOffset;
+            plane.mesh.rotation.y = Math.atan2(
+              cityOrbit.x - plane.mesh.position.x,
+              cityOrbit.z - plane.mesh.position.z
+            ) + plane.orientationOffset;
             if (t >= 1) { plane.phase = 'holding'; plane.phaseStartedAt = now; }
           } else if (plane.phase === 'holding') {
             // Identical holding orbit for airplane1, airplane2 and airplane3.
