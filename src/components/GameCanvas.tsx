@@ -90,14 +90,12 @@ type AirplaneAgent = {
   mesh: THREE.Group;
   runway: THREE.Group;
   modelIndex: number;
-  phase: 'parked' | 'taxi' | 'turning' | 'takeoff' | 'outbound' | 'holding' | 'returning' | 'landing';
+  phase: 'parked' | 'taxi' | 'takeoff' | 'outbound' | 'holding' | 'returning' | 'landing';
   phaseStartedAt: number;
   runwayStart: THREE.Vector3;
   runwayEnd: THREE.Vector3;
   laneOffset: number;
   heading: number;
-  takeoffHeading: number;
-  takeoffEnd: THREE.Vector3;
   orientationOffset: number;
 };
 
@@ -331,24 +329,6 @@ function formatMoney(value: number): string {
   return `${sign}$${absolute.toLocaleString()}`;
 }
 
-function generateCityName() {
-  const first = ['Green', 'Silver', 'Golden', 'River', 'Crystal', 'Sunny', 'Mountain', 'Ocean', 'Bright', 'New'];
-  const second = ['haven', 'view', 'dale', 'shore', 'field', 'bay', 'heights', 'bridge', 'valley', 'town'];
-  return `${first[Math.floor(Math.random() * first.length)]}${second[Math.floor(Math.random() * second.length)]}`;
-}
-
-function getCityProgress(totalXP: number) {
-  let remaining = Math.max(0, Math.floor(totalXP));
-  let level = 1;
-  let nextCost = 100;
-  while (remaining >= nextCost) {
-    remaining -= nextCost;
-    level += 1;
-    nextCost = level * 100;
-  }
-  return { level, currentXP: remaining, nextXP: nextCost, percent: Math.min(100, (remaining / nextCost) * 100) };
-}
-
 function worldPosition(x: number, z: number) {
   return {
     x: (x - GRID_SIZE / 2) * TILE_SIZE + TILE_SIZE / 2,
@@ -359,7 +339,7 @@ function worldPosition(x: number, z: number) {
 function getFootprint(category: Category, modelPath = '') {
   // Every footprint is an integer number of complete grid cells.
   // Rotating swaps width/depth; no fractional-cell placement is permitted.
-  if (modelPath === '/models/market/runway.glb') return { width: 8, depth: 4 };
+  if (modelPath === '/models/market/runway.glb') return { width: 6, depth: 2 };
   if (category === 'road') return { width: 1, depth: 1 };
   if (modelPath.includes('shopping_center2')) return { width: 8, depth: 8 };
   if (modelPath.includes('shopping_center1')) return { width: 6, depth: 6 };
@@ -567,14 +547,14 @@ function createFallbackModel(path: string): THREE.Group {
 
   if (path === '/models/market/runway.glb') {
     const runway = new THREE.Mesh(
-      new THREE.BoxGeometry(16, 0.12, 7.8),
+      new THREE.BoxGeometry(12, 0.12, 3.8),
       new THREE.MeshStandardMaterial({ color: 0x343a40, roughness: 0.95 })
     );
     runway.position.y = 0.06;
     runway.receiveShadow = true;
     group.add(runway);
     const centerLine = new THREE.Mesh(
-      new THREE.BoxGeometry(0.16, 0.02, 14.5),
+      new THREE.BoxGeometry(0.12, 0.02, 10.5),
       new THREE.MeshBasicMaterial({ color: 0xf8fafc })
     );
     centerLine.position.y = 0.13;
@@ -654,15 +634,15 @@ function createFallbackModel(path: string): THREE.Group {
 // ======================================================
 
 /**
- * A concrete-gray base matches the visible building footprint without
- * extending beyond the scaled model. It is attached to each non-road item,
+ * A muted concrete-gray lot base fills the small gaps between placed
+ * buildings and nearby roads. It is attached to each non-road city item,
  * so it moves, rotates, saves and restores with that item.
  */
 function createBuildingLotBase(width: number, depth: number): THREE.Mesh {
   const base = new THREE.Mesh(
     new THREE.BoxGeometry(width, 0.12, depth),
     new THREE.MeshStandardMaterial({
-      color: 0x95a5a6,
+      color: 0x303030, // Changed to #303030 as requested
       roughness: 0.95,
       metalness: 0
     })
@@ -1019,12 +999,6 @@ export default function GameCanvas() {
   const [moveMode, setMoveMode] = useState(false);
   const [rotation, setRotation] = useState(0);
   const [incomeRefresh, setIncomeRefresh] = useState(0);
-  const [cityName, setCityName] = useState('New City');
-  const [cityXP, setCityXP] = useState(0);
-  const [sideMenuOpen, setSideMenuOpen] = useState(false);
-  const [materialsOpen, setMaterialsOpen] = useState(false);
-  const [musicEnabled, setMusicEnabled] = useState(false);
-  const musicRef = useRef<HTMLAudioElement>(null);
 
   const sceneRef = useRef<THREE.Scene | null>(null);
   const modelCache = useRef<Map<string, THREE.Object3D>>(new Map());
@@ -1057,44 +1031,6 @@ export default function GameCanvas() {
   populationRef.current = population;
   rotationRef.current = rotation;
   moveModeRef.current = moveMode;
-
-  // Persist the city name and experience independently from the city layout.
-  useEffect(() => {
-    try {
-      const savedName = localStorage.getItem('sk-skyline-city-name');
-      const savedXP = Number(localStorage.getItem('sk-skyline-city-xp') || 0);
-      if (savedName) setCityName(savedName);
-      else setCityName(generateCityName());
-      if (Number.isFinite(savedXP)) setCityXP(Math.max(0, savedXP));
-    } catch (error) {
-      console.warn('City profile could not be restored:', error);
-    }
-  }, []);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('sk-skyline-city-name', cityName);
-      localStorage.setItem('sk-skyline-city-xp', String(cityXP));
-    } catch (error) {
-      console.warn('City profile could not be saved:', error);
-    }
-  }, [cityName, cityXP]);
-
-  const awardCityXP = (points: number) => {
-    if (points > 0) setCityXP((value) => value + Math.floor(points));
-  };
-
-  const renameCity = () => {
-    const nextName = window.prompt('Enter your city name:', cityName);
-    if (nextName === null) return;
-    const cleanName = nextName.trim().slice(0, 28);
-    if (!cleanName) {
-      setMessage('City name cannot be empty.');
-      return;
-    }
-    setCityName(cleanName);
-    setMessage(`City renamed to ${cleanName}.`);
-  };
 
   // Game action notifications disappear automatically after 2.5 seconds.
   useEffect(() => {
@@ -1751,9 +1687,7 @@ export default function GameCanvas() {
     if (!model || !scene) return;
 
     const footprint = getFootprint(category, model.path);
-    const isRunwayModel = model.path === '/models/market/runway.glb';
-    const placementRotation = rotationRef.current + (isRunwayModel ? Math.PI / 2 : 0);
-    const rotated = Math.round(placementRotation / (Math.PI / 2)) % 2 !== 0;
+    const rotated = Math.round(rotationRef.current / (Math.PI / 2)) % 2 !== 0;
     const width = rotated ? footprint.depth : footprint.width;
     const depth = rotated ? footprint.width : footprint.depth;
 
@@ -1783,13 +1717,10 @@ export default function GameCanvas() {
     if (isMainRoad) {
       group.add(createRoadTile());
     } else {
-      // Use the same #95a5a6 foundation for every non-road category.
+      // Use the same #303030 foundation for every non-road category.
       // Its dimensions exactly match the occupied grid footprint.
       group.add(
-        createBuildingLotBase(
-          width * TILE_SIZE * getModelSizeMultiplier(model.path),
-          depth * TILE_SIZE * getModelSizeMultiplier(model.path)
-        )
+        createBuildingLotBase(width * TILE_SIZE, depth * TILE_SIZE)
       );
 
       const baseMaxHeight =
@@ -1824,12 +1755,12 @@ export default function GameCanvas() {
     );
 
     group.position.set(position.x, 0.02, position.z);
-    group.rotation.y = placementRotation;
+    group.rotation.y = rotationRef.current;
 
     group.userData.modelPath = model.path;
     group.userData.isRunway = model.path === '/models/market/runway.glb';
     group.userData.constructionCost = model.price;
-    group.userData.rotation = placementRotation;
+    group.userData.rotation = rotationRef.current;
     group.userData.lastRentPaidAt = Date.now();
     group.userData.populationContribution = POPULATION_VALUES[category];
     group.userData.populationActive = true;
@@ -1866,7 +1797,6 @@ export default function GameCanvas() {
     );
 
     changeMoney(moneyRef.current - model.price);
-    awardCityXP(category === 'road' ? 2 : 10);
 
     if (category !== 'road') {
       changePopulation(
@@ -1882,6 +1812,10 @@ export default function GameCanvas() {
 
     setSelectedBuilding({ x, z, level: 1, category });
 
+    if (model.path === '/models/market/runway.glb') {
+      const runwayCount = getRunwayGroups(gridData.current).length;
+      setMessage(runwayCount >= 2 ? 'Runway network active. Aircraft will operate from every runway.' : 'Runway built. Build one more runway block to unlock aircraft.');
+    }
 
     if (isMainRoad) {
       const roadCount = Object.values(gridData.current).filter((item) => item.driveable).length;
@@ -1894,11 +1828,7 @@ export default function GameCanvas() {
     selectedModelRef.current = null;
     setSelectedModel(null);
 
-    setMessage(
-      model.path === '/models/market/runway.glb'
-        ? 'Runway constructed. Airport active — aircraft will operate from this runway.'
-        : `${model.name} constructed for ${formatMoney(model.price)}.`
-    );
+    setMessage(`${model.name} constructed for ${formatMoney(model.price)}.`);
 
     saveCity();
   }, [spawnCar, spawnPerson, saveCity]);
@@ -2237,7 +2167,6 @@ export default function GameCanvas() {
     });
 
     changeMoney(moneyRef.current - cost);
-    awardCityXP(50);
     group.userData.populationContribution = Number(group.userData.populationContribution || POPULATION_VALUES.building) + 20;
     if (group.userData.populationActive !== false) changePopulation(populationRef.current + 20);
 
@@ -2290,7 +2219,6 @@ export default function GameCanvas() {
 
     updateIncomeLabel(group, now);
     changeMoney(moneyRef.current + amount);
-    awardCityXP(5);
     setIncomeRefresh((value) => value + 1);
 
     setMessage(
@@ -2334,7 +2262,6 @@ export default function GameCanvas() {
       changePopulation(populationRef.current + contribution);
     }
     changeMoney(moneyRef.current - bills.total);
-    awardCityXP(3);
     setMessage(`Building bills paid: ${formatMoney(bills.total)}.`);
     setIncomeRefresh((value) => value + 1);
     saveCity();
@@ -2396,8 +2323,8 @@ export default function GameCanvas() {
               // Recreate the same gray lot base for previously saved items.
               group.add(
                 createBuildingLotBase(
-                  saved.width * TILE_SIZE * getModelSizeMultiplier(saved.modelPath),
-                  saved.depth * TILE_SIZE * getModelSizeMultiplier(saved.modelPath)
+                  saved.width * TILE_SIZE,
+                  saved.depth * TILE_SIZE
                 )
               );
 
@@ -3049,12 +2976,12 @@ export default function GameCanvas() {
       });
 
       // --------------------------------------------------
-      // AIRCRAFT: unlock after one runway. Every placed runway
+      // AIRCRAFT: unlock after two runway tiles. Every placed runway
       // receives its own three-aircraft group and independent flight cycle.
       // --------------------------------------------------
       const runwayGroups = getRunwayGroups(gridData.current);
 
-      if (runwayGroups.length < 1) {
+      if (runwayGroups.length < 2) {
         airplanes.current.forEach((plane) => scene.remove(plane.mesh));
         airplanes.current = [];
         airplaneEpoch.current = null;
@@ -3083,8 +3010,8 @@ export default function GameCanvas() {
           const runwayWidth = Number(runway.userData.width || 1);
           const runwayDepth = Number(runway.userData.depth || 1);
           const runwayLength = Math.max(runwayWidth, runwayDepth) * TILE_SIZE;
-          const runwayStart = center.clone().addScaledVector(forward, -runwayLength * 0.34);
-          const runwayEnd = center.clone().addScaledVector(forward, runwayLength * 0.34);
+          const runwayStart = center.clone().addScaledVector(forward, -runwayLength * 0.42);
+          const runwayEnd = center.clone().addScaledVector(forward, runwayLength * 0.42);
           runwayStart.y = 0.35;
           runwayEnd.y = 0.35;
 
@@ -3097,8 +3024,8 @@ export default function GameCanvas() {
             const template = modelCache.current.get(path);
             if (!template) return;
 
-            const planeMesh = prepareModel(template, 1.8, 3.8, 2.4);
-            const laneOffset = (modelIndex - 1) * 1.45;
+            const planeMesh = prepareModel(template, 2.2, 4.6, 2.8);
+            const laneOffset = (modelIndex - 1) * 1.15;
             const start = runwayStart.clone().addScaledVector(side, laneOffset);
             const end = runwayEnd.clone().addScaledVector(side, laneOffset);
             planeMesh.position.copy(start);
@@ -3119,8 +3046,6 @@ export default function GameCanvas() {
               runwayEnd: end,
               laneOffset,
               heading: aircraftHeading,
-              takeoffHeading: aircraftHeading - Math.PI / 2,
-              takeoffEnd: end.clone(),
               orientationOffset
             });
           });
@@ -3140,34 +3065,20 @@ export default function GameCanvas() {
             const t = THREE.MathUtils.clamp(elapsed / 5000, 0, 1);
             plane.mesh.position.lerpVectors(plane.runwayStart, plane.runwayEnd, t);
             plane.mesh.rotation.y = plane.heading + plane.orientationOffset;
-            if (t >= 1) { plane.phase = 'turning'; plane.phaseStartedAt = now; }
-          } else if (plane.phase === 'turning') {
-            // After the runway roll, turn 90 degrees left before climbing.
-            const t = THREE.MathUtils.clamp(elapsed / 1200, 0, 1);
-            plane.mesh.position.copy(plane.runwayEnd);
-            plane.mesh.rotation.y = plane.heading - (Math.PI / 2) * t + plane.orientationOffset;
-            if (t >= 1) {
-              plane.takeoffHeading = plane.heading - Math.PI / 2;
-              const takeoffDirection = new THREE.Vector3(
-                Math.sin(plane.takeoffHeading), 0, Math.cos(plane.takeoffHeading)
-              ).normalize();
-              plane.takeoffEnd = plane.runwayEnd.clone().addScaledVector(takeoffDirection, 24);
-              plane.phase = 'takeoff';
-              plane.phaseStartedAt = now;
-            }
+            if (t >= 1) { plane.phase = 'takeoff'; plane.phaseStartedAt = now; }
           } else if (plane.phase === 'takeoff') {
             const t = THREE.MathUtils.clamp(elapsed / 6000, 0, 1);
-            const target = plane.runwayEnd.clone().lerp(plane.takeoffEnd, t);
+            const target = plane.runwayEnd.clone().lerp(cityOrbit, t);
             target.y = 0.35 + t * 20;
             plane.mesh.position.copy(target);
-            plane.mesh.rotation.y = plane.takeoffHeading + plane.orientationOffset;
+            plane.mesh.rotation.y = plane.heading + plane.orientationOffset;
             if (t >= 1) { plane.phase = 'outbound'; plane.phaseStartedAt = now; }
           } else if (plane.phase === 'outbound') {
             const t = THREE.MathUtils.clamp(elapsed / 5000, 0, 1);
-            const target = plane.takeoffEnd.clone().lerp(new THREE.Vector3(0, 24, 0), t);
+            const target = cityOrbit.clone().lerp(new THREE.Vector3(0, 24, 0), t);
             target.y = 20 + Math.sin(t * Math.PI) * 5;
             plane.mesh.position.copy(target);
-            plane.mesh.rotation.y = plane.takeoffHeading + plane.orientationOffset;
+            plane.mesh.rotation.y = plane.heading + plane.orientationOffset;
             if (t >= 1) { plane.phase = 'holding'; plane.phaseStartedAt = now; }
           } else if (plane.phase === 'holding') {
             // Identical holding orbit for airplane1, airplane2 and airplane3.
@@ -3287,54 +3198,6 @@ export default function GameCanvas() {
           <div className="mb-5 h-12 w-12 animate-spin rounded-full border-4 border-blue-500 border-t-transparent" />
           <h2 className="text-xl font-bold">SK SKYLINE</h2>
           <p className="mt-2 text-sm text-slate-400">Loading city...</p>
-        </div>
-      )}
-
-      {/* CITY PROGRESS */}
-      <div className="ui-panel absolute left-1/2 top-[3.55rem] z-20 w-[min(270px,72vw)] -translate-x-1/2 rounded-lg border border-white/15 bg-slate-950/90 px-2 py-1 shadow-lg backdrop-blur-xl">
-        <div className="mb-1 flex items-center justify-between gap-2 text-[9px]">
-          <span className="max-w-[65%] truncate font-bold text-white">{cityName}</span>
-          <span className="shrink-0 font-bold text-amber-300">LEVEL {getCityProgress(cityXP).level}</span>
-        </div>
-        <div className="h-1.5 overflow-hidden rounded-full bg-slate-700">
-          <div className="h-full rounded-full bg-gradient-to-r from-blue-500 to-emerald-400" style={{ width: `${getCityProgress(cityXP).percent}%` }} />
-        </div>
-        <div className="mt-0.5 text-right text-[8px] text-slate-400">{getCityProgress(cityXP).currentXP} / {getCityProgress(cityXP).nextXP} XP</div>
-      </div>
-
-      {/* LEFT MENU */}
-      <button type="button" aria-label="Open game menu" onClick={() => setSideMenuOpen((open) => !open)} className="ui-panel absolute left-2 top-2 z-40 flex h-9 w-9 items-center justify-center rounded-full border border-white/20 bg-slate-950/95 text-lg font-bold shadow-xl">☰</button>
-      {sideMenuOpen && (
-        <div className="ui-panel absolute left-2 top-12 z-40 w-[min(230px,78vw)] rounded-xl border border-white/20 bg-slate-950/95 p-2 shadow-2xl backdrop-blur-xl">
-          <div className="mb-2 border-b border-white/10 px-2 pb-2">
-            <p className="truncate text-xs font-bold text-white">{cityName}</p>
-            <p className="text-[9px] text-slate-400">City level {getCityProgress(cityXP).level}</p>
-          </div>
-          <button onClick={renameCity} className="mb-1 w-full rounded-md px-2 py-2 text-left text-xs font-semibold text-slate-200 hover:bg-white/10">✎ Rename City</button>
-          <button onClick={() => { setMaterialsOpen(true); setSideMenuOpen(false); }} className="mb-1 w-full rounded-md px-2 py-2 text-left text-xs font-semibold text-slate-200 hover:bg-white/10">▣ Game Materials</button>
-          <a href="https://www.kaeducator.com/p/privacy-policy.html" target="_blank" rel="noopener noreferrer" className="mb-1 block rounded-md px-2 py-2 text-xs font-semibold text-slate-200 hover:bg-white/10">Privacy Policy ↗</a>
-          <a href="https://play.google.com/store/apps/dev?id=7493092503734575480" target="_blank" rel="noopener noreferrer" className="mb-1 block rounded-md px-2 py-2 text-xs font-semibold text-slate-200 hover:bg-white/10">More Apps ↗</a>
-          <a href="https://play.google.com/store/apps/details?id=com.skylines.kag&showAllReviews=true" target="_blank" rel="noopener noreferrer" className="mb-1 block rounded-md px-2 py-2 text-xs font-semibold text-slate-200 hover:bg-white/10">Rate Us ↗</a>
-          <button onClick={async () => { const audio = musicRef.current; if (!audio) return; try { if (musicEnabled) { audio.pause(); setMusicEnabled(false); } else { await audio.play(); setMusicEnabled(true); } } catch { setMessage('Music could not start. Check your internet connection and tap Music again.'); } }} className="w-full rounded-md px-2 py-2 text-left text-xs font-semibold text-slate-200 hover:bg-white/10">{musicEnabled ? '♫ Music: On' : '♫ Music: Off — Play'}</button>
-          <p className="px-2 pt-1 text-[8px] leading-relaxed text-slate-500">Music: “Background Music (LOOP)” by Alex McCulloch (Pro Sensory), CC0, OpenGameArt.org.</p>
-        </div>
-      )}
-      <audio ref={musicRef} src="https://opengameart.org/sites/default/files/background_music_loop.mp3" loop preload="none" />
-
-      {/* GAME MATERIALS ARTICLE */}
-      {materialsOpen && (
-        <div className="ui-panel absolute inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
-          <article className="max-h-[82dvh] w-full max-w-lg overflow-y-auto rounded-xl border border-white/20 bg-slate-950 p-4 shadow-2xl">
-            <div className="mb-3 flex items-center justify-between gap-2"><h2 className="text-base font-bold text-white">Game Materials & 3D Asset Credits</h2><button onClick={() => setMaterialsOpen(false)} className="rounded-md bg-white/10 px-2 py-1 text-sm">✕</button></div>
-            <div className="space-y-3 text-xs leading-relaxed text-slate-300">
-              <p>SK Skyline uses 3D models and visual materials to create its city buildings, roads, vehicles and other game objects. Some 3D assets are sourced from <a className="font-bold text-sky-300 underline" href="https://sketchfab.com" target="_blank" rel="noopener noreferrer">Sketchfab</a>.</p>
-              <p>Assets are selected and used according to the license shown on each individual model page. Where an asset is provided under Sketchfab’s Free Standard License, its use follows that license and its restrictions. Not every downloadable Sketchfab model has the same license.</p>
-              <p>Creators retain their rights in their original work. Where a model’s license requires attribution, the creator and source must be credited. Assets are incorporated into the game and are not offered as standalone downloads.</p>
-              <p>Before using or redistributing any asset, users should review the model’s current license and the <a className="font-bold text-sky-300 underline" href="https://sketchfab.com/licenses" target="_blank" rel="noopener noreferrer">Sketchfab License Agreement</a>.</p>
-              <p className="text-[10px] text-slate-500">Music credit: “Background Music (LOOP)” by Alex McCulloch (Pro Sensory), released under CC0 on OpenGameArt.org.</p>
-            </div>
-            <button onClick={() => setMaterialsOpen(false)} className="mt-4 w-full rounded-lg bg-blue-600 py-2 text-xs font-bold">CLOSE</button>
-          </article>
         </div>
       )}
 
