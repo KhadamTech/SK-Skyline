@@ -662,7 +662,7 @@ function createBuildingLotBase(width: number, depth: number): THREE.Mesh {
   const base = new THREE.Mesh(
     new THREE.BoxGeometry(width, 0.12, depth),
     new THREE.MeshStandardMaterial({
-      color: 0x95a5a6,
+      color: 0x303030,
       roughness: 0.95,
       metalness: 0
     })
@@ -1783,7 +1783,7 @@ export default function GameCanvas() {
     if (isMainRoad) {
       group.add(createRoadTile());
     } else {
-      // Use the same #95a5a6 foundation for every non-road category.
+      // Use the same #303030 foundation for every non-road category.
       // Its dimensions exactly match the occupied grid footprint.
       group.add(
         createBuildingLotBase(
@@ -3290,18 +3290,6 @@ export default function GameCanvas() {
         </div>
       )}
 
-      {/* CITY PROGRESS */}
-      <div className="ui-panel absolute left-1/2 top-[3.55rem] z-20 w-[min(270px,72vw)] -translate-x-1/2 rounded-lg border border-white/15 bg-slate-950/90 px-2 py-1 shadow-lg backdrop-blur-xl">
-        <div className="mb-1 flex items-center justify-between gap-2 text-[9px]">
-          <span className="max-w-[65%] truncate font-bold text-white">{cityName}</span>
-          <span className="shrink-0 font-bold text-amber-300">LEVEL {getCityProgress(cityXP).level}</span>
-        </div>
-        <div className="h-1.5 overflow-hidden rounded-full bg-slate-700">
-          <div className="h-full rounded-full bg-gradient-to-r from-blue-500 to-emerald-400" style={{ width: `${getCityProgress(cityXP).percent}%` }} />
-        </div>
-        <div className="mt-0.5 text-right text-[8px] text-slate-400">{getCityProgress(cityXP).currentXP} / {getCityProgress(cityXP).nextXP} XP</div>
-      </div>
-
       {/* LEFT MENU */}
       <button type="button" aria-label="Open game menu" onClick={() => setSideMenuOpen((open) => !open)} className="ui-panel absolute left-2 top-2 z-40 flex h-9 w-9 items-center justify-center rounded-full border border-white/20 bg-slate-950/95 text-lg font-bold shadow-xl">☰</button>
       {sideMenuOpen && (
@@ -3340,6 +3328,19 @@ export default function GameCanvas() {
 
       {/* TOP BAR */}
       <div className="ui-panel absolute left-1/2 top-1 z-20 flex max-w-[98vw] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-lg border border-white/15 bg-slate-950/95 px-1 py-0.5 shadow-lg backdrop-blur-xl">
+        {/* Compact city level progress: kept inside the menu so it never covers the game view. */}
+        <div
+          className="mr-1 flex w-[54px] shrink-0 flex-col justify-center gap-0.5 rounded-md border border-white/10 bg-slate-800/90 px-1.5 py-1"
+          title={`${cityName} · Level ${getCityProgress(cityXP).level} · ${getCityProgress(cityXP).currentXP} / ${getCityProgress(cityXP).nextXP} XP`}
+          aria-label={`City level ${getCityProgress(cityXP).level}, ${getCityProgress(cityXP).currentXP} of ${getCityProgress(cityXP).nextXP} XP`}
+        >
+          <span className="whitespace-nowrap text-center text-[8px] font-extrabold leading-none text-amber-300">
+            LV {getCityProgress(cityXP).level}
+          </span>
+          <div className="h-1 w-full overflow-hidden rounded-full bg-slate-600">
+            <div className="h-full rounded-full bg-gradient-to-r from-blue-400 to-emerald-400" style={{ width: `${getCityProgress(cityXP).percent}%` }} />
+          </div>
+        </div>
         <span className="whitespace-nowrap px-2 text-[10px] font-bold text-green-400 sm:text-sm">
           💰 {formatMoney(money)}
         </span>
