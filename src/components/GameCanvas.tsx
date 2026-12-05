@@ -1472,6 +1472,13 @@ export default function GameCanvas() {
     if (!template) return;
 
     const carMesh = prepareCarModel(template);
+    carMesh.userData.isCar = true;
+    const leftHeadlight = new THREE.PointLight(0xffe6a8, 0, 9, 2);
+    leftHeadlight.position.set(-0.42, 0.34, 0.82);
+    const rightHeadlight = new THREE.PointLight(0xffe6a8, 0, 9, 2);
+    rightHeadlight.position.set(0.42, 0.34, 0.82);
+    carMesh.add(leftHeadlight, rightHeadlight);
+    carMesh.userData.headlights = [leftHeadlight, rightHeadlight];
 
     const agent: CarAgent = {
       mesh: carMesh,
@@ -1797,7 +1804,7 @@ export default function GameCanvas() {
         category === 'shop' ? 7 :
         category === 'market' ? 18 :
         category === 'road' ? 5 : 30;
-      const maxHeight = baseMaxHeight;
+      const maxHeight = baseMaxHeight * (category === 'shop' || category === 'gov' || category === 'market' ? 1.25 : 1);
 
       group.add(
         category === 'building'
@@ -2393,7 +2400,7 @@ export default function GameCanvas() {
             ) {
               group.add(createRoadTile());
             } else {
-              // Recreate the same gray lot base for previously saved items.
+              // Recreate the same #303030 dark lot base for previously saved items.
               group.add(
                 createBuildingLotBase(
                   saved.width * TILE_SIZE * getModelSizeMultiplier(saved.modelPath),
@@ -2406,7 +2413,7 @@ export default function GameCanvas() {
                 saved.category === 'shop' ? 7 :
                 saved.category === 'market' ? 18 :
                 saved.category === 'road' ? 5 : 30;
-              const maxHeight = baseMaxHeight;
+              const maxHeight = baseMaxHeight * (saved.category === 'shop' || saved.category === 'gov' || saved.category === 'market' ? 1.25 : 1);
 
               group.add(
                 saved.category === 'building'
@@ -2639,7 +2646,8 @@ export default function GameCanvas() {
 
     mount.appendChild(renderer.domElement);
 
-    scene.add(new THREE.HemisphereLight(0xddeeff, 0x42533f, 2));
+    const hemisphereLight = new THREE.HemisphereLight(0xddeeff, 0x42533f, 2);
+    scene.add(hemisphereLight);
 
     const sunlight = new THREE.DirectionalLight(0xfff1d6, 3);
     sunlight.position.set(-45, 80, 35);
@@ -2651,6 +2659,8 @@ export default function GameCanvas() {
     sunlight.shadow.camera.bottom = -100;
     sunlight.shadow.bias = -0.0003;
     scene.add(sunlight);
+    const dayNightStartedAt = performance.now();
+    let lastNightState: boolean | null = null;
 
     addEnvironment(scene);
 
@@ -2796,6 +2806,7 @@ export default function GameCanvas() {
     const animate = (time: number) => {
       if (!active) return;
 
+      const now = performance.now();
       animationId = requestAnimationFrame(animate);
 
       const deltaSeconds = previousTime === 0
@@ -3151,7 +3162,7 @@ export default function GameCanvas() {
               const takeoffDirection = new THREE.Vector3(
                 Math.sin(plane.takeoffHeading), 0, Math.cos(plane.takeoffHeading)
               ).normalize();
-              plane.takeoffEnd = plane.runwayEnd.clone().addScaledVector(takeoffDirection, 24);
+              plane.takeoffEnd = plane.runwayEnd.clone().addScaledVector(takeoffDirection, WORLD_SIZE * 0.72);
               plane.phase = 'takeoff';
               plane.phaseStartedAt = now;
             }
@@ -3164,21 +3175,41 @@ export default function GameCanvas() {
             if (t >= 1) { plane.phase = 'outbound'; plane.phaseStartedAt = now; }
           } else if (plane.phase === 'outbound') {
             const t = THREE.MathUtils.clamp(elapsed / 5000, 0, 1);
-            const target = plane.takeoffEnd.clone().lerp(new THREE.Vector3(0, 24, 0), t);
-            target.y = 20 + Math.sin(t * Math.PI) * 5;
+            const outboundEnd = plane.takeoffEnd.clone().add(new THREE.Vector3(
+              Math.sin(plane.takeoffHeading) * WORLD_SIZE * 0.45,
+              0,
+              Math.cos(plane.takeoffHeading) * WORLD_SIZE * 0.45
+            ));
+            const target = plane.takeoffEnd.clone().lerp(outboundEnd, t);
+            target.y = 20 + t * 5 + Math.sin(t * Math.PI) * 2;
             plane.mesh.position.copy(target);
             plane.mesh.rotation.y = plane.takeoffHeading + plane.orientationOffset;
             if (t >= 1) { plane.phase = 'holding'; plane.phaseStartedAt = now; }
           } else if (plane.phase === 'holding') {
             // Identical holding orbit for airplane1, airplane2 and airplane3.
             const angle = elapsed / 4500;
-            plane.mesh.position.set(Math.cos(angle) * 7, 24 + Math.sin(angle * 2) * 1.2, Math.sin(angle) * 7);
+            const outboundCenter = plane.takeoffEnd.clone().add(new THREE.Vector3(
+              Math.sin(plane.takeoffHeading) * WORLD_SIZE * 0.45,
+              0,
+              Math.cos(plane.takeoffHeading) * WORLD_SIZE * 0.45
+            ));
+            const orbitRadius = 12;
+            plane.mesh.position.set(
+              outboundCenter.x + Math.cos(angle) * orbitRadius,
+              25 + Math.sin(angle * 2) * 1.2,
+              outboundCenter.z + Math.sin(angle) * orbitRadius
+            );
             plane.mesh.rotation.y = angle + Math.PI / 2 + plane.orientationOffset;
             if (elapsed >= AIRPLANE_HOLD_MS) { plane.phase = 'returning'; plane.phaseStartedAt = now; }
           } else if (plane.phase === 'returning') {
             const t = THREE.MathUtils.clamp(elapsed / 9000, 0, 1);
-            const target = new THREE.Vector3(0, 24, 0).lerp(plane.runwayEnd, t);
-            target.y = 24 - t * 21;
+            const outboundStart = plane.takeoffEnd.clone().add(new THREE.Vector3(
+              Math.sin(plane.takeoffHeading) * WORLD_SIZE * 0.45,
+              0,
+              Math.cos(plane.takeoffHeading) * WORLD_SIZE * 0.45
+            ));
+            const target = outboundStart.lerp(plane.runwayEnd, t);
+            target.y = 25 - t * 22;
             plane.mesh.position.copy(target);
             plane.mesh.rotation.y = Math.atan2(plane.runwayEnd.x - plane.mesh.position.x, plane.runwayEnd.z - plane.mesh.position.z) + plane.orientationOffset;
             if (t >= 1) { plane.phase = 'landing'; plane.phaseStartedAt = now; }
@@ -3189,6 +3220,49 @@ export default function GameCanvas() {
             plane.mesh.rotation.y = plane.heading + Math.PI + plane.orientationOffset;
             if (t >= 1) { plane.phase = 'parked'; plane.phaseStartedAt = now + 12000; plane.mesh.rotation.y = plane.heading + plane.orientationOffset; }
           }
+        });
+      }
+
+      // Automatic 4-minute day/night cycle: 2 minutes of daylight, then 2 minutes of night.
+      const cyclePosition = (now - dayNightStartedAt) % 240000;
+      const isNight = cyclePosition >= 120000;
+      if (lastNightState !== isNight) {
+        lastNightState = isNight;
+        scene.background = new THREE.Color(isNight ? 0x081426 : 0x91b9ce);
+        (scene.fog as THREE.Fog).color.setHex(isNight ? 0x081426 : 0x91b9ce);
+        hemisphereLight.intensity = isNight ? 0.42 : 2;
+        hemisphereLight.color.setHex(isNight ? 0x8097c4 : 0xddeeff);
+        hemisphereLight.groundColor.setHex(isNight ? 0x101827 : 0x42533f);
+        sunlight.intensity = isNight ? 0.12 : 3;
+        sunlight.color.setHex(isNight ? 0x9bb7ff : 0xfff1d6);
+        scene.traverse((object) => {
+          if (!(object instanceof THREE.Mesh)) return;
+          let root: THREE.Object3D | null = object;
+          while (root && !root.userData.modelPath && !root.userData.isCar) root = root.parent;
+          const modelPath = String(root?.userData.modelPath || '');
+          const isCarModel = root?.userData.isCar === true;
+          const shouldGlow = isCarModel || (modelPath.length > 0 && modelPath !== '/models/roads/road.glb');
+          if (!shouldGlow) return;
+          if (!object.userData.dayNightOriginalMaterial) {
+            object.userData.dayNightOriginalMaterial = Array.isArray(object.material)
+              ? object.material.map((material) => material.clone())
+              : object.material.clone();
+            object.material = Array.isArray(object.material)
+              ? object.material.map((material) => material.clone())
+              : object.material.clone();
+          }
+          const materials = Array.isArray(object.material) ? object.material : [object.material];
+          materials.forEach((material) => {
+            if ('emissive' in material) {
+              const standard = material as THREE.MeshStandardMaterial;
+              standard.emissive.setHex(isNight ? 0xffc66d : 0x000000);
+              standard.emissiveIntensity = isNight ? (modelPath.includes('road_lamp') ? 1.8 : isCarModel ? 0.08 : 0.28) : 0;
+            }
+        });
+        });
+        cars.current.forEach((car) => {
+          const headlights = car.mesh.userData.headlights as THREE.PointLight[] | undefined;
+          headlights?.forEach((light) => { light.intensity = isNight ? 2.2 : 0; });
         });
       }
 
@@ -3327,10 +3401,12 @@ export default function GameCanvas() {
       )}
 
       {/* TOP BAR */}
-      <div className="ui-panel absolute left-1/2 top-1 z-20 flex max-w-[98vw] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-lg border border-white/15 bg-slate-950/95 px-1 py-0.5 shadow-lg backdrop-blur-xl">
+      <div className="ui-panel absolute left-1/2 top-1 z-20 flex max-w-[98vw] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-xl border border-cyan-300/40 bg-gradient-to-r from-slate-950 via-slate-900 to-indigo-950 px-1.5 py-1 shadow-[0_8px_28px_rgba(14,165,233,0.22)] backdrop-blur-xl">
+        {/* City name appears immediately before the compact level progress indicator. */}
+        <button type="button" onClick={renameCity} title="Rename city" className="max-w-[76px] shrink-0 truncate rounded-lg border border-fuchsia-300/30 bg-gradient-to-b from-fuchsia-500/25 to-indigo-500/20 px-2 py-1.5 text-[9px] font-extrabold text-white shadow-inner sm:max-w-[110px] sm:text-[11px]">{cityName}</button>
         {/* Compact city level progress: kept inside the menu so it never covers the game view. */}
         <div
-          className="mr-1 flex w-[54px] shrink-0 flex-col justify-center gap-0.5 rounded-md border border-white/10 bg-slate-800/90 px-1.5 py-1"
+          className="mr-1 flex w-[58px] shrink-0 flex-col justify-center gap-0.5 rounded-lg border border-amber-300/30 bg-gradient-to-b from-amber-500/20 to-emerald-500/15 px-1.5 py-1.5 shadow-inner"
           title={`${cityName} · Level ${getCityProgress(cityXP).level} · ${getCityProgress(cityXP).currentXP} / ${getCityProgress(cityXP).nextXP} XP`}
           aria-label={`City level ${getCityProgress(cityXP).level}, ${getCityProgress(cityXP).currentXP} of ${getCityProgress(cityXP).nextXP} XP`}
         >
@@ -3341,19 +3417,19 @@ export default function GameCanvas() {
             <div className="h-full rounded-full bg-gradient-to-r from-blue-400 to-emerald-400" style={{ width: `${getCityProgress(cityXP).percent}%` }} />
           </div>
         </div>
-        <span className="whitespace-nowrap px-2 text-[10px] font-bold text-green-400 sm:text-sm">
+        <span className="whitespace-nowrap rounded-lg bg-emerald-500/15 px-2 py-1.5 text-[10px] font-extrabold text-emerald-300 sm:text-sm">
           💰 {formatMoney(money)}
         </span>
 
         <span className="h-6 w-px shrink-0 bg-white/20" />
 
-        <span className="whitespace-nowrap px-2 text-[10px] font-bold text-blue-400 sm:text-sm">
+        <span className="whitespace-nowrap rounded-lg bg-sky-500/15 px-2 py-1.5 text-[10px] font-extrabold text-sky-300 sm:text-sm">
           👥 {population.toLocaleString()}
         </span>
 
         <span className="h-6 w-px shrink-0 bg-white/20" />
 
-        {(Object.keys(CATEGORIES) as Category[]).filter((category) => category !== 'market').map((category) => (
+        {(Object.keys(CATEGORIES) as Category[]).map((category) => (
           <button
             key={category}
             onClick={() => {
@@ -3363,7 +3439,6 @@ export default function GameCanvas() {
                 selectedModelRef.current = null;
                 return;
               }
-
               setActiveCategory(category);
               activeCategoryRef.current = category;
               setSelectedModel(null);
@@ -3371,37 +3446,15 @@ export default function GameCanvas() {
               setSelectedBuilding(null);
               setMenuOpen(true);
             }}
-            className={`whitespace-nowrap rounded-md px-1.5 py-1 text-[8px] font-bold uppercase sm:px-2 sm:text-[10px] ${
+            className={`whitespace-nowrap rounded-lg px-2 py-1.5 text-[8px] font-extrabold uppercase transition-all sm:px-2.5 sm:text-[10px] ${
               activeCategory === category && menuOpen
-                ? 'bg-blue-600 text-white'
-                : 'text-slate-300 hover:bg-white/10'
+                ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-md shadow-blue-500/30'
+                : 'text-slate-200 hover:bg-white/10'
             }`}
           >
             {CATEGORY_NAMES[category]}
           </button>
         ))}
-        <button
-          type="button"
-          aria-label="Market"
-          title="Market"
-          onClick={() => {
-            if (activeCategory === 'market' && menuOpen) {
-              setMenuOpen(false);
-              setSelectedModel(null);
-              selectedModelRef.current = null;
-              return;
-            }
-            setActiveCategory('market');
-            activeCategoryRef.current = 'market';
-            setSelectedModel(null);
-            selectedModelRef.current = null;
-            setSelectedBuilding(null);
-            setMenuOpen(true);
-          }}
-          className={`ml-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-emerald-300/60 text-[10px] font-black shadow-md ${activeCategory === 'market' && menuOpen ? 'bg-emerald-500 text-slate-950' : 'bg-emerald-900 text-emerald-100'}`}
-        >
-          M
-        </button>
       </div>
 
       {/* CATEGORY ITEMS: one compact horizontal, scrollable strip at the bottom */}
