@@ -1565,7 +1565,7 @@ export default function GameCanvas() {
     const template = modelCache.current.get(path);
     if (!template) return;
 
-    const person = prepareModel(template, 0.8, 0.8, 1.8);
+    const person = prepareModel(template, 0.8, 0.8, 1.35);
     const home = worldPosition(x, z);
 
     const startX = home.x + (Math.random() - 0.5) * 7;
@@ -2538,6 +2538,49 @@ export default function GameCanvas() {
     saveCity();
   }, [loading, spawnCar, spawnPerson, saveCity]);
 
+  // Reconcile traffic continuously so a missing car model during placement or
+  // city restoration does not permanently prevent cars from appearing.
+  useEffect(() => {
+    if (loading || !restoredRef.current) return;
+
+    const reconcileTraffic = () => {
+      const uniqueRoads: Array<{ x: number; z: number }> = [];
+      const seenRoadGroups = new Set<THREE.Group>();
+
+      Object.values(gridData.current).forEach((item) => {
+        if (!item.driveable || seenRoadGroups.has(item.mesh)) return;
+        seenRoadGroups.add(item.mesh);
+        uniqueRoads.push({
+          x: Number(item.mesh.userData.gx),
+          z: Number(item.mesh.userData.gz)
+        });
+      });
+
+      const targetCars = Math.min(
+        CAR_MAX_COUNT,
+        Math.floor(uniqueRoads.length / ROAD_TILES_PER_CAR)
+      );
+
+      if (cars.current.length >= targetCars) return;
+
+      const connectedRoads = uniqueRoads.filter(
+        (tile) => getRoadNeighbors(tile.x, tile.z).length > 0
+      );
+
+      // Try each connected road until a car is successfully created.
+      for (const tile of connectedRoads) {
+        if (cars.current.length >= targetCars) break;
+        const before = cars.current.length;
+        spawnCar(tile.x, tile.z, before % CAR_PATHS.length);
+        if (cars.current.length === before) continue;
+      }
+    };
+
+    reconcileTraffic();
+    const timer = window.setInterval(reconcileTraffic, 1200);
+    return () => window.clearInterval(timer);
+  }, [loading, spawnCar, getRoadNeighbors]);
+
   // ======================================================
   // AUTOMATIC SAVE
   // ======================================================
@@ -2659,9 +2702,6 @@ export default function GameCanvas() {
     sunlight.shadow.camera.bottom = -100;
     sunlight.shadow.bias = -0.0003;
     scene.add(sunlight);
-    const dayNightStartedAt = performance.now();
-    let lastNightState: boolean | null = null;
-
     addEnvironment(scene);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -3223,48 +3263,6 @@ export default function GameCanvas() {
         });
       }
 
-      // Automatic 4-minute day/night cycle: 2 minutes of daylight, then 2 minutes of night.
-      const cyclePosition = (now - dayNightStartedAt) % 240000;
-      const isNight = cyclePosition >= 120000;
-      if (lastNightState !== isNight) {
-        lastNightState = isNight;
-        scene.background = new THREE.Color(isNight ? 0x081426 : 0x91b9ce);
-        (scene.fog as THREE.Fog).color.setHex(isNight ? 0x081426 : 0x91b9ce);
-        hemisphereLight.intensity = isNight ? 0.42 : 2;
-        hemisphereLight.color.setHex(isNight ? 0x8097c4 : 0xddeeff);
-        hemisphereLight.groundColor.setHex(isNight ? 0x101827 : 0x42533f);
-        sunlight.intensity = isNight ? 0.12 : 3;
-        sunlight.color.setHex(isNight ? 0x9bb7ff : 0xfff1d6);
-        scene.traverse((object) => {
-          if (!(object instanceof THREE.Mesh)) return;
-          let root: THREE.Object3D | null = object;
-          while (root && !root.userData.modelPath && !root.userData.isCar) root = root.parent;
-          const modelPath = String(root?.userData.modelPath || '');
-          const isCarModel = root?.userData.isCar === true;
-          const shouldGlow = isCarModel || (modelPath.length > 0 && modelPath !== '/models/roads/road.glb');
-          if (!shouldGlow) return;
-          if (!object.userData.dayNightOriginalMaterial) {
-            object.userData.dayNightOriginalMaterial = Array.isArray(object.material)
-              ? object.material.map((material) => material.clone())
-              : object.material.clone();
-            object.material = Array.isArray(object.material)
-              ? object.material.map((material) => material.clone())
-              : object.material.clone();
-          }
-          const materials = Array.isArray(object.material) ? object.material : [object.material];
-          materials.forEach((material) => {
-            if ('emissive' in material) {
-              const standard = material as THREE.MeshStandardMaterial;
-              standard.emissive.setHex(isNight ? 0xffc66d : 0x000000);
-              standard.emissiveIntensity = isNight ? (modelPath.includes('road_lamp') ? 1.8 : isCarModel ? 0.08 : 0.28) : 0;
-            }
-        });
-        });
-        cars.current.forEach((car) => {
-          const headlights = car.mesh.userData.headlights as THREE.PointLight[] | undefined;
-          headlights?.forEach((light) => { light.intensity = isNight ? 2.2 : 0; });
-        });
-      }
 
       controls.update();
       renderer.render(scene, camera);
