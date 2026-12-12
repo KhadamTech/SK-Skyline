@@ -528,6 +528,38 @@ jobs:
           print("Launcher icon configured.")
           PY
 
+      # Add this step after Configure Android Manifest (step 16)
+      - name: Configure AdMob Application ID
+        run: |
+          set -e
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path("android/app/src/main/AndroidManifest.xml")
+          content = path.read_text()
+          app_id = "ca-app-pub-7135513009907655~4168345568"
+          application = re.search(r"<application\\b[^>]*>", content)
+          if not application:
+              raise SystemExit("ERROR: <application> element not found")
+          block = content[application.start():]
+          if "com.google.android.gms.ads.APPLICATION_ID" in block:
+              block = re.sub(
+                  r'<meta-data\\s+android:name="com\\.google\\.android\\.gms\\.ads\\.APPLICATION_ID"\\s+android:value="[^"]*"\\s*/?>',
+                  f'<meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" android:value="{app_id}" />',
+                  block,
+                  count=1
+              )
+          else:
+              end = block.find(">") + 1
+              block = block[:end] + f'\\n        <meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" android:value="{app_id}" />' + block[end:]
+          content = content[:application.start()] + block
+          path.write_text(content)
+          if app_id not in content:
+              raise SystemExit("ERROR: AdMob app ID was not written")
+          print("AdMob application ID configured.")
+          PY
+
       # 17. Verify launcher resources
       - name: Verify Launcher Icon Configuration
         run: |
