@@ -2,6 +2,8 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { AdMob } from '@capacitor-community/admob';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -18,6 +20,12 @@ const HALF_WORLD = WORLD_SIZE / 2;
 const LANE_OFFSET = 0.72;
 const CAR_MAX_COUNT = 36;
 const ROAD_TILES_PER_CAR = 10;
+const REWARD_AD_UNIT_ID = 'ca-app-pub-7135513009907655/3768056160';
+const REWARD_CASH_AMOUNT = 5000;
+const REWARD_INTERVAL_MS = 5 * 60 * 1000;
+const REWARD_CYCLE_LIMIT = 5;
+const REWARD_LONG_COOLDOWN_MS = 2 * 60 * 60 * 1000;
+const REWARD_SAVE_KEY = 'sk-skyline-free-cash-reward-v1';
 const AIRPLANE_PATHS = [
   '/models/airplane/airplane1.glb',
   '/models/airplane/airplane2.glb',
@@ -1025,6 +1033,14 @@ export default function GameCanvas() {
   const [materialsOpen, setMaterialsOpen] = useState(false);
   const [musicEnabled, setMusicEnabled] = useState(false);
   const musicRef = useRef<HTMLAudioElement>(null);
+  const [rewardBusy, setRewardBusy] = useState(false);
+  const [rewardReadyAt, setRewardReadyAt] = useState(0);
+  const [rewardCount, setRewardCount] = useState(0);
+  const [rewardClock, setRewardClock] = useState(Date.now());
+  const rewardBusyRef = useRef(false);
+  const rewardReadyAtRef = useRef(0);
+  const rewardCountRef = useRef(0);
+  const rewardAdReadyRef = useRef(false);
 
   const sceneRef = useRef<THREE.Scene | null>(null);
   const modelCache = useRef<Map<string, THREE.Object3D>>(new Map());
@@ -1094,6 +1110,123 @@ export default function GameCanvas() {
     }
     setCityName(cleanName);
     setMessage(`City renamed to ${cleanName}.`);
+  };
+
+  // Persist the Free Cash reward schedule so closing/restarting the game cannot reset cooldowns.
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(REWARD_SAVE_KEY) || '{}');
+      const readyAt = Number(saved.readyAt || 0);
+      const count = Number(saved.count || 0);
+      if (Number.isFinite(readyAt)) {
+        rewardReadyAtRef.current = Math.max(0, readyAt);
+        setRewardReadyAt(rewardReadyAtRef.current);
+      }
+      if (Number.isFinite(count)) {
+        rewardCountRef.current = Math.max(0, Math.min(REWARD_CYCLE_LIMIT, count));
+        setRewardCount(rewardCountRef.current);
+      }
+    } catch (error) {
+      console.warn('Free Cash reward state could not be restored:', error);
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(REWARD_SAVE_KEY, JSON.stringify({
+        readyAt: rewardReadyAt,
+        count: rewardCount
+      }));
+    } catch (error) {
+      console.warn('Free Cash reward state could not be saved:', error);
+    }
+  }, [rewardReadyAt, rewardCount]);
+
+  // Keep the countdown label current without changing the saved deadline.
+  useEffect(() => {
+    const timer = window.setInterval(() => setRewardClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Initialize native AdMob once and preload the first rewarded video.
+  useEffect(() => {
+    let cancelled = false;
+    const prepareReward = async () => {
+      if (!Capacitor.isNativePlatform()) return;
+      try {
+        await AdMob.initialize();
+        await AdMob.prepareRewardVideoAd({ adId: REWARD_AD_UNIT_ID });
+        if (!cancelled) rewardAdReadyRef.current = true;
+      } catch (error) {
+        rewardAdReadyRef.current = false;
+        console.warn('Rewarded ad preparation failed:', error);
+      }
+    };
+    void prepareReward();
+    return () => { cancelled = true; };
+  }, []);
+
+  const formatRewardCountdown = (milliseconds: number) => {
+    const totalSeconds = Math.max(0, Math.ceil(milliseconds / 1000));
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
+    return hours > 0
+      ? `${hours}h ${String(minutes).padStart(2, '0')}m`
+      : `${minutes}:${String(seconds).padStart(2, '0')}`;
+  };
+
+  const rewardRemaining = Math.max(0, rewardReadyAt - rewardClock);
+
+  const claimFreeCash = async () => {
+    if (rewardBusyRef.current) return;
+    if (!Capacitor.isNativePlatform()) {
+      setMessage('Free Cash rewarded ads are available in the Android app.');
+      return;
+    }
+    if (Date.now() < rewardReadyAtRef.current) {
+      setMessage(`Free Cash is ready in ${formatRewardCountdown(rewardReadyAtRef.current - Date.now())}.`);
+      return;
+    }
+
+    rewardBusyRef.current = true;
+    setRewardBusy(true);
+    try {
+      // Always prepare a fresh ad before showing it. The show promise resolves only if earned.
+      rewardAdReadyRef.current = false;
+      await AdMob.prepareRewardVideoAd({ adId: REWARD_AD_UNIT_ID });
+      const earned = await AdMob.showRewardVideoAd();
+      if (!earned) throw new Error('Reward was not confirmed by the ad SDK.');
+
+      changeMoney(moneyRef.current + REWARD_CASH_AMOUNT);
+      const nextCount = rewardCountRef.current + 1;
+      const cycleComplete = nextCount >= REWARD_CYCLE_LIMIT;
+      const nextReadyAt = Date.now() + (cycleComplete ? REWARD_LONG_COOLDOWN_MS : REWARD_INTERVAL_MS);
+      rewardCountRef.current = cycleComplete ? 0 : nextCount;
+      rewardReadyAtRef.current = nextReadyAt;
+      setRewardCount(rewardCountRef.current);
+      setRewardReadyAt(nextReadyAt);
+      setRewardClock(Date.now());
+      setMessage(`Reward received! ${formatMoney(REWARD_CASH_AMOUNT)} added to your city funds.${cycleComplete ? ' Next reward in 2 hours.' : ' Next reward in 5 minutes.'}`);
+
+      // Prepare the next ad in the background; the next click still checks the saved cooldown.
+      try {
+        await AdMob.prepareRewardVideoAd({ adId: REWARD_AD_UNIT_ID });
+        rewardAdReadyRef.current = true;
+      } catch (prepareError) {
+        console.warn('Next rewarded ad is not ready yet:', prepareError);
+      }
+    } catch (error) {
+      console.warn('Free Cash reward was not granted:', error);
+      setMessage('The ad did not complete or could not load. No cash was added. Please try again.');
+      try {
+        await AdMob.prepareRewardVideoAd({ adId: REWARD_AD_UNIT_ID });
+        rewardAdReadyRef.current = true;
+      } catch { rewardAdReadyRef.current = false; }
+    } finally {
+      rewardBusyRef.current = false;
+      setRewardBusy(false);
+    }
   };
 
   // Game action notifications disappear automatically after 2.5 seconds.
@@ -1565,7 +1698,7 @@ export default function GameCanvas() {
     const template = modelCache.current.get(path);
     if (!template) return;
 
-    const person = prepareModel(template, 0.8, 0.8, 1.35);
+    const person = prepareModel(template, 0.8, 0.8, 1.8);
     const home = worldPosition(x, z);
 
     const startX = home.x + (Math.random() - 0.5) * 7;
@@ -2538,49 +2671,6 @@ export default function GameCanvas() {
     saveCity();
   }, [loading, spawnCar, spawnPerson, saveCity]);
 
-  // Reconcile traffic continuously so a missing car model during placement or
-  // city restoration does not permanently prevent cars from appearing.
-  useEffect(() => {
-    if (loading || !restoredRef.current) return;
-
-    const reconcileTraffic = () => {
-      const uniqueRoads: Array<{ x: number; z: number }> = [];
-      const seenRoadGroups = new Set<THREE.Group>();
-
-      Object.values(gridData.current).forEach((item) => {
-        if (!item.driveable || seenRoadGroups.has(item.mesh)) return;
-        seenRoadGroups.add(item.mesh);
-        uniqueRoads.push({
-          x: Number(item.mesh.userData.gx),
-          z: Number(item.mesh.userData.gz)
-        });
-      });
-
-      const targetCars = Math.min(
-        CAR_MAX_COUNT,
-        Math.floor(uniqueRoads.length / ROAD_TILES_PER_CAR)
-      );
-
-      if (cars.current.length >= targetCars) return;
-
-      const connectedRoads = uniqueRoads.filter(
-        (tile) => getRoadNeighbors(tile.x, tile.z).length > 0
-      );
-
-      // Try each connected road until a car is successfully created.
-      for (const tile of connectedRoads) {
-        if (cars.current.length >= targetCars) break;
-        const before = cars.current.length;
-        spawnCar(tile.x, tile.z, before % CAR_PATHS.length);
-        if (cars.current.length === before) continue;
-      }
-    };
-
-    reconcileTraffic();
-    const timer = window.setInterval(reconcileTraffic, 1200);
-    return () => window.clearInterval(timer);
-  }, [loading, spawnCar, getRoadNeighbors]);
-
   // ======================================================
   // AUTOMATIC SAVE
   // ======================================================
@@ -2702,6 +2792,9 @@ export default function GameCanvas() {
     sunlight.shadow.camera.bottom = -100;
     sunlight.shadow.bias = -0.0003;
     scene.add(sunlight);
+    const dayNightStartedAt = performance.now();
+    let lastNightState: boolean | null = null;
+
     addEnvironment(scene);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -3263,6 +3356,48 @@ export default function GameCanvas() {
         });
       }
 
+      // Automatic 4-minute day/night cycle: 2 minutes of daylight, then 2 minutes of night.
+      const cyclePosition = (now - dayNightStartedAt) % 240000;
+      const isNight = cyclePosition >= 120000;
+      if (lastNightState !== isNight) {
+        lastNightState = isNight;
+        scene.background = new THREE.Color(isNight ? 0x081426 : 0x91b9ce);
+        (scene.fog as THREE.Fog).color.setHex(isNight ? 0x081426 : 0x91b9ce);
+        hemisphereLight.intensity = isNight ? 0.42 : 2;
+        hemisphereLight.color.setHex(isNight ? 0x8097c4 : 0xddeeff);
+        hemisphereLight.groundColor.setHex(isNight ? 0x101827 : 0x42533f);
+        sunlight.intensity = isNight ? 0.12 : 3;
+        sunlight.color.setHex(isNight ? 0x9bb7ff : 0xfff1d6);
+        scene.traverse((object) => {
+          if (!(object instanceof THREE.Mesh)) return;
+          let root: THREE.Object3D | null = object;
+          while (root && !root.userData.modelPath && !root.userData.isCar) root = root.parent;
+          const modelPath = String(root?.userData.modelPath || '');
+          const isCarModel = root?.userData.isCar === true;
+          const shouldGlow = isCarModel || (modelPath.length > 0 && modelPath !== '/models/roads/road.glb');
+          if (!shouldGlow) return;
+          if (!object.userData.dayNightOriginalMaterial) {
+            object.userData.dayNightOriginalMaterial = Array.isArray(object.material)
+              ? object.material.map((material) => material.clone())
+              : object.material.clone();
+            object.material = Array.isArray(object.material)
+              ? object.material.map((material) => material.clone())
+              : object.material.clone();
+          }
+          const materials = Array.isArray(object.material) ? object.material : [object.material];
+          materials.forEach((material) => {
+            if ('emissive' in material) {
+              const standard = material as THREE.MeshStandardMaterial;
+              standard.emissive.setHex(isNight ? 0xffc66d : 0x000000);
+              standard.emissiveIntensity = isNight ? (modelPath.includes('road_lamp') ? 1.8 : isCarModel ? 0.08 : 0.28) : 0;
+            }
+        });
+        });
+        cars.current.forEach((car) => {
+          const headlights = car.mesh.userData.headlights as THREE.PointLight[] | undefined;
+          headlights?.forEach((light) => { light.intensity = isNight ? 2.2 : 0; });
+        });
+      }
 
       controls.update();
       renderer.render(scene, camera);
@@ -3453,6 +3588,17 @@ export default function GameCanvas() {
             {CATEGORY_NAMES[category]}
           </button>
         ))}
+        <button
+          type="button"
+          onClick={claimFreeCash}
+          disabled={rewardBusy || rewardRemaining > 0}
+          title={rewardRemaining > 0 ? `Free Cash available in ${formatRewardCountdown(rewardRemaining)}` : 'Watch a rewarded ad to receive $5,000'}
+          className={`ml-1 flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1.5 text-[8px] font-black uppercase shadow-md transition-all sm:text-[10px] ${rewardRemaining > 0 || rewardBusy ? 'cursor-not-allowed border-slate-500/50 bg-slate-700/80 text-slate-300' : 'border-emerald-300/60 bg-gradient-to-r from-emerald-500 to-lime-500 text-slate-950 shadow-emerald-500/25 hover:brightness-110'}`}
+        >
+          <span aria-hidden="true">💼</span>
+          <span>{rewardBusy ? 'LOADING' : rewardRemaining > 0 ? formatRewardCountdown(rewardRemaining) : 'FREE'}</span>
+          {rewardRemaining <= 0 && !rewardBusy && <span className="text-[7px] opacity-80">+$5K</span>}
+        </button>
       </div>
 
       {/* CATEGORY ITEMS: one compact horizontal, scrollable strip at the bottom */}
